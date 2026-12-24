@@ -365,7 +365,9 @@ pub(super) fn heard(s: &mut AppState, ev: &crate::engine::protocol::Event) {
     };
     note(s, id, |notes| notes.epochs = total);
     s.queue.started(id);
-    run(s, id, voice, 0, total, true);
+    // The engine begins a whole training with "preprocess", whatever checkpoint the voice had.
+    let resumed = v.paused.is_some() && ev.data["stage"] == "train";
+    run(s, id, voice, 0, total, resumed);
     s.train.job = ev.job.clone();
 }
 
@@ -462,7 +464,7 @@ fn row(s: &AppState, p: Palette, item: &queue::Item) -> Row {
         Status::Paused if notes.interrupted => vec![tf("voices.interrupted", &at)],
         Status::Paused => vec![tf("train.status_paused", &at)],
         Status::Done => {
-            let took = item.elapsed_s.map(|e| tf("queue.made_in", &[("time", &book::fmt_len(e))]));
+            let took = queue::view::made_in(item, book::fmt_len);
             std::iter::once(epochs).chain(took).collect()
         }
         Status::Stopped => vec![t("queue.stopped"), epochs],
@@ -505,7 +507,8 @@ fn running_said(s: &AppState, tr: &TrainState) -> Vec<String> {
         .then(|| tf("train.epoch_of", &[("epoch", &tr.epoch), ("total", &tr.total_epochs)]))
         .or_else(|| (tr.total_epochs > 0).then(|| tn("train.epochs", u64::from(tr.total_epochs), &[])));
     let left = tr.eta_s.filter(|_| !tr.pausing).map(|eta| tf("book.left", &[("len", &book::fmt_len(eta))]));
-    std::iter::once(state).chain(epoch).chain(left).collect()
+    let why = tr.pausing.then(|| t("train.pausing_why"));
+    std::iter::once(state).chain(why).chain(epoch).chain(left).collect()
 }
 
 /// The tab for a voice whose training waits its turn.

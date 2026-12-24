@@ -91,7 +91,7 @@ pub(super) fn answered(s: &mut AppState, result: Result<Take, (crate::engine::pr
     match result {
         Ok(clip) => {
             if let Some(item) = running {
-                let elapsed_s = (s.shell.now - s.design.started) as f32;
+                let elapsed_s = (shell::clock_now(s) - s.design.started) as f32;
                 let mut notes = Notes::clone(&notes(&item));
                 if notes.audio_s > 0.0 {
                     book::note_speed(s, item.preset.clone(), elapsed_s / notes.audio_s);
@@ -180,7 +180,7 @@ fn says(s: &AppState, item: &queue::Item) -> String {
         Status::Failed => item.error.clone().into_iter().collect(),
         Status::Done if listed && made(s, item).is_none() => vec![t("queue.take_deleted"), lang::name(&item.lang)],
         Status::Done => {
-            let took = item.elapsed_s.map(|e| tf("queue.made_in", &[("time", &fmt_len(e))]));
+            let took = queue::view::made_in(item, fmt_len);
             std::iter::once(speak::fmt_time(item.duration_s)).chain(took).chain([lang::name(&item.lang)]).collect()
         }
         _ => {

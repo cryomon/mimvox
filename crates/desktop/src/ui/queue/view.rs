@@ -105,15 +105,14 @@ pub(in crate::ui) fn where_it_waits(s: &AppState, id: u64) -> String {
     let goes_first = |(n, i): &(usize, &Item)| i.status == Status::Running || i.status == Status::Waiting && *n < at;
     let before = s.queue.items.iter().enumerate().filter(goes_first).count();
     let place = if before > 0 { tf("queue.in_line", &[("n", &before)]) } else { t("book.in_queue") };
-    // The reason for a book asks to pause it, and an item of the queue needs no pause.
-    let book = s.queue.running().and_then(|id| s.queue.get(id)).is_some_and(|i| i.kind == Kind::Book);
-    let why = if book { paused_note(s) } else { why_it_waits(s) };
-    std::iter::once(place).chain(why).collect::<Vec<_>>().join(" · ")
+    std::iter::once(place).chain(why_it_waits(s)).collect::<Vec<_>>().join(" · ")
 }
 
 fn held_by(s: &AppState) -> Option<String> {
     let away = || shell::models_away(s).or_else(|| s.queue.waits_for_loading().then(|| t("engine.loading")));
-    modules::busy_job(s).or_else(away).or_else(|| train::turn::no_voices(s))
+    // Elsewhere the reason for a book asks to pause it, and an item of the queue needs no pause.
+    let book = s.book.running().then(|| t("queue.busy_book"));
+    book.or_else(|| modules::busy_job(s)).or_else(away).or_else(|| train::turn::no_voices(s))
 }
 
 fn waits_for(s: &AppState) -> Option<String> {
@@ -215,6 +214,8 @@ fn list(s: &AppState, p: Palette) -> El {
         lines.len(),
         ROW_H,
         move |_: &AppState, i| match keys[i] {
+            // Rune keeps the first row in view where it is: at the top that must be a row that never leaves.
+            _ if i == 0 => Cow::Borrowed("queue-top"),
             Line::Now => Cow::Borrowed("queue-now"),
             Line::Paused => Cow::Borrowed("queue-paused-items"),
             Line::Waiting(_) => Cow::Borrowed("queue-waiting"),
@@ -247,6 +248,12 @@ fn heading(p: Palette, said: String) -> El {
     row().w_full().pt(4.0).child(text(said).font(ty::LABEL).color(p.text_dim))
 }
 
+/// "made in 6 s", for a time that is known and does not round to 0 s.
+pub(in crate::ui) fn made_in(item: &Item, said: fn(f32) -> String) -> Option<String> {
+    let time = item.elapsed_s.filter(|secs| *secs >= 0.5)?;
+    Some(tf("queue.made_in", &[("time", &said(time))]))
+}
+
 fn meta(s: &AppState, item: &Item) -> String {
     let mut parts = vec![item.voice.clone()];
     if !models::has_chip(s, item) {
@@ -263,7 +270,7 @@ fn meta(s: &AppState, item: &Item) -> String {
         }
         Status::Done => {
             parts.push(fmt_time(item.duration_s));
-            parts.extend(item.elapsed_s.map(|e| tf("queue.made_in", &[("time", &fmt_time(e))])));
+            parts.extend(made_in(item, fmt_time));
         }
         Status::Failed => parts.extend(item.error.clone()),
         Status::Stopped => parts.push(t("queue.stopped")),
@@ -341,7 +348,7 @@ pub(in crate::ui) fn book_meta(s: &AppState, item: &Item) -> String {
         Status::Running => parts.extend(left),
         Status::Done => {
             parts.push(book::fmt_len(item.duration_s));
-            parts.extend(item.elapsed_s.map(|e| tf("queue.made_in", &[("time", &book::fmt_len(e))])));
+            parts.extend(made_in(item, book::fmt_len));
         }
         _ => {}
     }
@@ -849,6 +856,11 @@ fn scene_trainings(s: &mut AppState) {
     s.screen = Screen::Queue;
 }
 
+fn scene_pausing(s: &mut AppState) {
+    scene_trainings(s);
+    s.train.pausing = true;
+}
+
 /// The jobs of Design and of the Book screen beside a training, a text and a book.
 fn scene_side_jobs(s: &mut AppState) {
     scene_trainings(s);
@@ -1061,6 +1073,7 @@ pub fn scenes() -> &'static [crate::ui::Scene] {
         ("queue_edits", scene_edits),
         ("queue_remove_lines", scene_remove_lines),
         ("queue_trainings", scene_trainings),
+        ("queue_pausing", scene_pausing),
         ("queue_side_jobs", scene_side_jobs),
         ("queue_interrupted", scene_interrupted),
         ("queue_discard_training", scene_discard),
@@ -1253,6 +1266,49 @@ mod tests {
     }
 
     #[test]
+    fn the_list_stays_at_its_top_and_a_scrolled_one_where_it_was_scrolled() {
+        let _heavy = CPU_HEAVY.read().unwrap_or_else(|e| e.into_inner());
+        let mut rt = drawn(|s| {
+            scene_trainings(s);
+            for _ in 0..30 {
+                let id = s.queue.add(queue::tests::new("a"), 1.0);
+                s.queue.stopped(id);
+            }
+        });
+        let top = |rt: &Runtime<AppState>, key: &str| {
+            rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect[1])
+        };
+        let settled = |rt: &mut Runtime<AppState>| {
+            rt.invalidate();
+            (0..60).for_each(|_| _ = rt.frame(0.1));
+        };
+        let all = |s: &AppState, status| -> Vec<u64> {
+            s.queue.items.iter().filter(|i| i.status == status).map(|i| i.id).collect()
+        };
+        settled(&mut rt);
+        let list = top(&rt, "queue-list").unwrap();
+        let paused = format!("queue-item-{}", all(&rt.state, Status::Paused)[0]);
+        for id in [all(&rt.state, Status::Waiting), all(&rt.state, Status::Running)].concat() {
+            rt.state.queue.stopped(id);
+        }
+        settled(&mut rt);
+        let at = top(&rt, &paused).map(|y| y - list);
+        assert!(at.is_some_and(|y| (0.0..60.0).contains(&y)), "{at:?}");
+
+        rt.wheel(600.0, list + 300.0, -900.0);
+        settled(&mut rt);
+        assert_eq!(top(&rt, &paused).filter(|y| *y > list), None, "scrolled");
+        let stopped = all(&rt.state, Status::Stopped);
+        let rows = || stopped.iter().map(|id| format!("queue-item-{id}"));
+        let row = rows().find(|row| top(&rt, row).is_some_and(|y| y > list + 200.0)).unwrap();
+        let before = top(&rt, &row);
+        let next = rt.state.queue.add(queue::tests::new("b"), 1.0);
+        rt.state.queue.started(next);
+        settled(&mut rt);
+        assert_eq!(top(&rt, &row), before);
+    }
+
+    #[test]
     fn the_buttons_change_the_queue() {
         let _heavy = CPU_HEAVY.read().unwrap_or_else(|e| e.into_inner());
         let mut rt = drawn(scene_mixed);
@@ -1311,6 +1367,20 @@ mod tests {
                 (s.queue.items[0].made_by, s.queue.items[0].lang) = (None, lang.into());
             });
             assert!(says(&rt, &line(&["Sage", &model, &fmt_time(151.0), &made])), "the engine did not say: {lang}");
+        }
+    }
+
+    #[test]
+    fn a_row_says_no_time_that_rounds_to_nothing() {
+        let _heavy = CPU_HEAVY.read().unwrap_or_else(|e| e.into_inner());
+        for (secs, says_it) in [(0.4, false), (0.6, true)] {
+            let rt = drawn(|s| {
+                scene_mixed(s);
+                s.queue.items[0].elapsed_s = Some(secs);
+            });
+            let line = ["Sage", "OmniVoice", &fmt_time(151.0)].join(" · ");
+            let made = format!("{line} · {}", tf("queue.made_in", &[("time", &fmt_time(secs))]));
+            assert_eq!((says(&rt, &made), says(&rt, &line)), (says_it, !says_it), "{secs}");
         }
     }
 

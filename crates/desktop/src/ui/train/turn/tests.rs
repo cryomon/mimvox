@@ -266,6 +266,9 @@ fn pause_and_resume_do_the_same_everywhere() {
         click(&mut rt, &pause);
         assert_eq!(methods(&rt.state), [START, "train.pause"], "{screen:?}");
         assert_eq!(shown(&rt.state), (Running, Some(t("train.status_pausing"))));
+        let row = format!("{} · {} · ", t("train.status_pausing"), t("train.pausing_why"));
+        let told = |e: &rune::runtime::ElementInfo| e.text.as_ref().is_some_and(|said| said.starts_with(&row));
+        assert_eq!(rt.elements().iter().any(told), screen == Screen::Queue);
         super::pause(&mut rt.state);
         assert_eq!(methods(&rt.state).len(), 2, "once");
         engine_paused(&mut rt.state, 120);
@@ -279,6 +282,23 @@ fn pause_and_resume_do_the_same_everywhere() {
         assert_eq!(shown(&rt.state), (Running, Some(t("train.status_resuming"))));
         assert_eq!((rt.state.train.epoch, rt.state.train.total_epochs), (120, 300));
     }
+}
+
+/// The engine times a training from its last start.
+#[test]
+fn a_training_that_was_resumed_says_no_time() {
+    let mut s = app();
+    add(&mut s);
+    learns(&mut s);
+    pause(&mut s);
+    engine_paused(&mut s, 299);
+    let id = s.queue.items[0].id;
+    s.queue.go_on(id);
+    queue::pump(&mut s);
+    assert_eq!(asked(&s).last().unwrap().0, RESUME);
+    learns(&mut s);
+    event(&mut s, "train.done", "job-1", json!({ "voice_id": "my-voice", "epochs": 300, "elapsed_s": 11.0 }));
+    assert_eq!((states(&s)[0].1, s.queue.items[0].elapsed_s), (Done, None));
 }
 
 #[test]
@@ -407,6 +427,23 @@ fn a_training_of_another_program_gets_its_row() {
     event(&mut s, "train.error", "job-10", json!({ "code": "cancelled", "message": "x" }));
     listed_with(&mut s, &[]);
     assert_eq!(states(&s), [("Anna", Stopped)]);
+}
+
+#[test]
+fn a_training_of_another_program_says_no_time_only_when_it_was_resumed() {
+    let ends = |kept: &[(&str, u32, bool)], stage: &str, epoch: u32| {
+        let mut s = app();
+        listed_with(&mut s, kept);
+        let data = json!({ "voice_id": "anna", "stage": stage, "epoch": epoch, "total_epochs": 300, "pct": 1.0 });
+        event(&mut s, "train.progress", "job-9", data);
+        progress(&mut s, "job-9", "anna", 299);
+        event(&mut s, "train.done", "job-9", json!({ "voice_id": "anna", "epochs": 300, "elapsed_s": 3300.0 }));
+        assert_eq!(states(&s), [("Anna", Done)]);
+        s.queue.items[0].elapsed_s
+    };
+    assert_eq!(ends(&[], "preprocess", 0), Some(3300.0));
+    assert_eq!(ends(&[("anna", 115, false)], "train", 116), None);
+    assert_eq!(ends(&[("anna", 115, false)], "preprocess", 0), Some(3300.0), "begun anew");
 }
 
 #[test]
