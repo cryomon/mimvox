@@ -14,7 +14,7 @@ from typing import Any
 from .. import components, config, gpu_fallback, marks
 from ..i18n import t
 from ..registry import EngineError
-from ..workerproc import WorkerCancelled, WorkerClient, WorkerDied, WorkerError, child_env, isolated
+from ..workerproc import CardTaken, WorkerCancelled, WorkerClient, WorkerDied, WorkerError, child_env, isolated
 from . import SynthParams
 from .card import CardBackend, works
 
@@ -131,6 +131,8 @@ class HolosBackend(CardBackend):
         if not installed(self._runtime):
             self._status = "missing"
             raise EngineError("not_ready", t("tts.ukrainian_not_installed"))
+        if self._status == "paused":
+            raise CardTaken
         self._status, ended = "loading", "idle"
         try:
             self.last_load = await self._call("load", {}, timeout=LOAD_TIMEOUT_S)
@@ -138,6 +140,8 @@ class HolosBackend(CardBackend):
         finally:
             if self._status == "loading":  # not paused meanwhile
                 self._status = ended
+        if self._status == "paused":
+            raise CardTaken
         log.info("HolosTTS ready: %s", self.last_load)
 
     async def _call(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -224,7 +228,7 @@ class HolosBackend(CardBackend):
         try:
             return await self._call("stress", {"text": text}, SYNTH_TIMEOUT_S)
         except EngineError as exc:
-            if exc.code == "cancelled":
+            if exc.code == "cancelled" or isinstance(exc, CardTaken):
                 raise
             raise EngineError("internal", t("backends.stress_failed"), exc.message) from exc
 

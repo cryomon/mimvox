@@ -174,6 +174,11 @@
 * **Sous Linux, les modèles ne sont plus arrêtés tant qu'il reste de la mémoire :** relire le fichier d'un modèle sur le
   disque comptait comme un manque de mémoire, et Mimvox arrêtait son propre modèle. Il n'en arrête désormais un que
   lorsqu'il ne reste presque plus de mémoire.
+* **Une voix ou un fichier en préparation ne gêne plus l'entraînement :** **Lancer l'entraînement** pendant que Mimvox
+  affichait « Préparation de la voix… », ou juste après l'ouverture d'un fichier dans **Montage**, rechargeait des
+  modèles sur la carte graphique utilisée par l'entraînement, qui pouvait alors manquer de mémoire. La préparation
+  s'arrête maintenant ; la voix est préparée de nouveau après l'entraînement, et le fichier quand vous lancez sa
+  modification.
 
 ## 0.13.3
 
